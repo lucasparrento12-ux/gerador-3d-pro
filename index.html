@@ -1,1 +1,371 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>Gerador 3D Pro</title>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.168.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.168.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: #0f172a; color: #f8fafc; padding: 16px; min-height: 100vh; }
+    .container { max-width: 520px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    h1 { font-size: 20px; text-align: center; color: #38bdf8; }
+    .card { background: #1e293b; border-radius: 14px; padding: 16px; border: 1px solid #334155; }
+    .upload-area {
+      border: 2px dashed #475569; border-radius: 12px; padding: 20px; text-align: center;
+      cursor: pointer; display: block; background: #0f172a;
+    }
+    .upload-area img { max-width: 100%; max-height: 200px; border-radius: 8px; margin-top: 10px; display: none; }
+    input[type="file"] { display: none; }
+    label.campo { display: block; font-size: 13px; color: #94a3b8; margin-top: 10px; margin-bottom: 4px; }
+    input[type="text"], input[type="password"], input[type="number"] {
+      width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #475569;
+      background: #0f172a; color: #fff; font-size: 14px;
+    }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    button {
+      width: 100%; padding: 14px; border: none; border-radius: 10px;
+      font-size: 15px; font-weight: 700; cursor: pointer; transition: opacity 0.2s;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary { background: #2563eb; color: #fff; }
+    .btn-success { background: #16a34a; color: #fff; margin-top: 10px; display: none; }
+    .btn-ghost { background: #334155; color: #e2e8f0; padding: 10px; font-size: 13px; }
+    #status { font-size: 13px; color: #cbd5e1; text-align: center; min-height: 20px; white-space: pre-line; }
+    #visor-container {
+      width: 100%; height: 340px; background: #020617; border-radius: 12px;
+      overflow: hidden; position: relative; display: none; border: 1px solid #334155;
+    }
+    #info-malha {
+      position: absolute; bottom: 8px; left: 8px; background: rgba(15, 23, 42, 0.85);
+      padding: 4px 8px; border-radius: 6px; font-size: 11px; color: #38bdf8;
+    }
+    details summary { cursor: pointer; font-size: 14px; font-weight: 600; color: #cbd5e1; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Gerador 3D Pro</h1>
+
+    <div class="card">
+      <label class="upload-area" for="foto">
+        <div id="upload-texto">Toque para escolher foto ou tirar com a câmera</div>
+        <img id="preview-img" alt="Preview" />
+      </label>
+      <input type="file" id="foto" accept="image/*" />
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>Configurações (Modal / Medidas STL)</summary>
+        <label class="campo">URL do Modal (opcional — deixe vazio para usar fila grátis)</label>
+        <input type="text" id="modalUrl" placeholder="https://seu-usuario--lj-gerador-3d-pro..." />
+
+        <label class="campo">Senha x-api-key (opcional)</label>
+        <input type="password" id="apiKey" placeholder="Sua senha do Modal" />
+
+        <div class="grid-2">
+          <div>
+            <label class="campo">Altura (mm)</label>
+            <input type="number" id="alturaMm" value="50" min="10" max="300" />
+          </div>
+          <div>
+            <label class="campo">Corte base (mm)</label>
+            <input type="number" id="corteBase" value="0.4" step="0.1" min="0" max="5" />
+          </div>
+        </div>
+        <button class="btn-ghost" id="btnSalvarCfg" style="margin-top: 12px;">Salvar Configurações</button>
+      </details>
+    </div>
+
+    <button class="btn-primary" id="btnGerar">Gerar Modelo 3D</button>
+    <div id="status">Escolha uma imagem limpa e centralizada para começar.</div>
+
+    <div id="visor-container">
+      <div id="info-malha"></div>
+    </div>
+
+    <button class="btn-success" id="btnBaixarStl">Baixar .STL (Pronto para Impressão)</button>
+  </div>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+    import { STLLoader } from "three/addons/loaders/STLLoader.js";
+    import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+    import { STLExporter } from "three/addons/exporters/STLExporter.js";
+
+    const MOTORES_HF = [
+      {
+        nome: "Hunyuan3D 2.0",
+        url: "https://tencent-hunyuan3d-2.hf.space",
+        endpoint: "shape_generation",
+        payload: (path) => [{ path }, 30, 5.5, 1234, 256, true],
+      },
+      {
+        nome: "TRELLIS",
+        url: "https://microsoft-trellis.hf.space",
+        endpoint: "image_to_3d",
+        payload: (path) => [{ path }, 0, 7.5, 12, 3.0, 12],
+      },
+      {
+        nome: "Hi3DGen",
+        url: "https://stable-x-hi3dgen.hf.space",
+        endpoint: "generate_3d",
+        payload: (path) => [{ path }, 0, 50, 3.0],
+      },
+    ];
+
+    let arquivoSelecionado = null;
+    let ultimoStlBlob = null;
+    let scene, camera, renderer, controls, modeloAtual;
+
+    // Carregar configurações salvas
+    const elModalUrl = document.getElementById("modalUrl");
+    const elApiKey = document.getElementById("apiKey");
+    const elAltura = document.getElementById("alturaMm");
+    const elCorte = document.getElementById("corteBase");
+    const elStatus = document.getElementById("status");
+    const elBtnGerar = document.getElementById("btnGerar");
+    const elBtnStl = document.getElementById("btnBaixarStl");
+
+    elModalUrl.value = localStorage.getItem("lj3d_modalUrl") || "";
+    elApiKey.value = localStorage.getItem("lj3d_apiKey") || "";
+    elAltura.value = localStorage.getItem("lj3d_altura") || "50";
+    elCorte.value = localStorage.getItem("lj3d_corte") || "0.4";
+
+    document.getElementById("btnSalvarCfg").onclick = () => {
+      localStorage.setItem("lj3d_modalUrl", elModalUrl.value.trim());
+      localStorage.setItem("lj3d_apiKey", elApiKey.value.trim());
+      localStorage.setItem("lj3d_altura", elAltura.value);
+      localStorage.setItem("lj3d_corte", elCorte.value);
+      elStatus.innerText = "Configurações salvas no aparelho.";
+    };
+
+    document.getElementById("foto").onchange = (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      arquivoSelecionado = file;
+      const img = document.getElementById("preview-img");
+      img.src = URL.createObjectURL(file);
+      img.style.display = "inline-block";
+      document.getElementById("upload-texto").innerText = file.name;
+    };
+
+    function iniciarVisor() {
+      const container = document.getElementById("visor-container");
+      container.style.display = "block";
+      if (renderer) return;
+
+      scene = new THREE.Scene();
+      camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.1, 1000);
+      camera.position.set(0, 60, 120);
+
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      renderer.setSize(container.clientWidth, container.clientHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      container.appendChild(renderer.domElement);
+
+      scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+      const dir1 = new THREE.DirectionalLight(0xffffff, 1.2);
+      dir1.position.set(50, 100, 80);
+      scene.add(dir1);
+      const dir2 = new THREE.DirectionalLight(0x38bdf8, 0.5);
+      dir2.position.set(-50, -40, -60);
+      scene.add(dir2);
+
+      controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.autoRotate = true;
+      controls.autoRotateSpeed = 1.5;
+
+      (function animar() {
+        requestAnimationFrame(animar);
+        controls.update();
+        renderer.render(scene, camera);
+      })();
+    }
+
+    function exibirObjeto3D(objeto, infoTexto) {
+      iniciarVisor();
+      if (modeloAtual) scene.remove(modeloAtual);
+
+      // Centraliza e enquadra na câmera
+      const box = new THREE.Box3().setFromObject(objeto);
+      const centro = box.getCenter(new THREE.Vector3());
+      const tam = box.getSize(new THREE.Vector3());
+      objeto.position.sub(centro);
+
+      const maxDim = Math.max(tam.x, tam.y, tam.z) || 1;
+      const escalaView = 60 / maxDim;
+      objeto.scale.multiplyScalar(escalaView);
+
+      modeloAtual = objeto;
+      scene.add(modeloAtual);
+      document.getElementById("info-malha").innerText = infoTexto;
+      elBtnStl.style.display = "block";
+    }
+
+    function arquivoParaBase64(file) {
+      return new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result.split(",")[1]);
+        r.onerror = reject;
+        r.readAsDataURL(file);
+      });
+    }
+
+    function base64ParaArrayBuffer(b64) {
+      const bin = atob(b64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return arr.buffer;
+    }
+
+    async function fetchTimeout(url, opts, ms = 180000) {
+      const ctrl = new AbortController();
+      const id = setTimeout(() => ctrl.abort(), ms);
+      try {
+        return await fetch(url, { ...opts, signal: ctrl.signal });
+      } finally {
+        clearTimeout(id);
+      }
+    }
+
+    async function gerarViaModal(file) {
+      const url = elModalUrl.value.trim();
+      const key = elApiKey.value.trim();
+      const b64 = await arquivoParaBase64(file);
+
+      const headers = { "Content-Type": "application/json" };
+      if (key) headers["x-api-key"] = key;
+
+      const res = await fetchTimeout(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          image_base64: b64,
+          remover_fundo: true,
+          altura_mm: parseFloat(elAltura.value) || 50,
+          corte_base_mm: parseFloat(elCorte.value) || 0.4,
+          passos: 40,
+        }),
+      });
+      if (!res.ok) throw new Error(`Modal HTTP ${res.status}`);
+      const data = await res.json();
+      const stlBuf = base64ParaArrayBuffer(data.stl_base64);
+
+      ultimoStlBlob = new Blob([stlBuf], { type: "model/stl" });
+      const geom = new STLLoader().parse(stlBuf);
+      const mesh = new THREE.Mesh(
+        geom,
+        new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.45, metalness: 0.1 })
+      );
+      exibirObjeto3D(mesh, `Modal | ${data.faces} faces | ${data.dimensoes_mm?.join("x")} mm`);
+    }
+
+    async function gerarViaHF(motor, file) {
+      const form = new FormData();
+      form.append("files", file, "imagem.png");
+
+      const upRes = await fetchTimeout(`${motor.url}/gradio_api/upload`, { method: "POST", body: form }, 45000);
+      if (!upRes.ok) throw new Error(`Upload HTTP ${upRes.status}`);
+      const [path] = await upRes.json();
+
+      const callRes = await fetchTimeout(`${motor.url}/gradio_api/call/${motor.endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data: motor.payload(path) }),
+      }, 45000);
+      if (!callRes.ok) throw new Error(`Call HTTP ${callRes.status}`);
+      const { event_id } = await callRes.json();
+
+      const sseRes = await fetchTimeout(`${motor.url}/gradio_api/call/${motor.endpoint}/${event_id}`, { method: "GET" });
+      const txt = await sseRes.text();
+      const match = txt.match(/data:\s*(\[.*\])/);
+      if (!match) throw new Error("Fila cheia ou cota atingida");
+
+      const saida = JSON.parse(match[1]);
+      const item = saida.find((x) => x && (x.url || x.value?.url));
+      const urlArq = item?.url || item?.value?.url;
+      if (!urlArq) throw new Error("URL do modelo ausente");
+
+      const glbBuf = await (await fetch(urlArq)).arrayBuffer();
+
+      await new Promise((resolve, reject) => {
+        new GLTFLoader().parse(glbBuf, "", (gltf) => {
+          const obj = gltf.scene;
+          // Converte para STL já na altura configurada em mm
+          const cloneExport = obj.clone();
+          const box = new THREE.Box3().setFromObject(cloneExport);
+          const tam = box.getSize(new THREE.Vector3());
+          const alturaAlvo = parseFloat(elAltura.value) || 50;
+          if (tam.y > 0) cloneExport.scale.multiplyScalar(alturaAlvo / tam.y);
+          cloneExport.updateMatrixWorld(true);
+
+          const stlBin = new STLExporter().parse(cloneExport, { binary: true });
+          ultimoStlBlob = new Blob([stlBin], { type: "model/stl" });
+
+          exibirObjeto3D(obj, `${motor.nome} (grátis) | Convertido para STL`);
+          resolve();
+        }, reject);
+      });
+    }
+
+    elBtnGerar.onclick = async () => {
+      if (!arquivoSelecionado) return alert("Escolha uma foto primeiro.");
+      elBtnGerar.disabled = true;
+      elBtnStl.style.display = "none";
+      const erros = [];
+
+      try {
+        if (elModalUrl.value.trim()) {
+          try {
+            elStatus.innerText = "Gerando na sua GPU dedicada (Modal)...\nAguarde ~30 a 60 segundos.";
+            await gerarViaModal(arquivoSelecionado);
+            elStatus.innerText = "Pronto! Gire o modelo com o dedo para inspecionar.";
+            return;
+          } catch (e) {
+            erros.push(`Modal: ${e.message}`);
+          }
+        }
+
+        for (const motor of MOTORES_HF) {
+          try {
+            elStatus.innerText = `Tentando ${motor.nome} (fila gratuita)...\nPode levar 1 a 2 minutos.`;
+            await gerarViaHF(motor, arquivoSelecionado);
+            elStatus.innerText = `Pronto via ${motor.nome}! Gire para inspecionar.`;
+            return;
+          } catch (e) {
+            erros.push(`${motor.nome}: ${e.message}`);
+          }
+        }
+
+        elStatus.innerText = "Nenhum motor respondeu agora:\n" + erros.join("\n");
+      } finally {
+        elBtnGerar.disabled = false;
+      }
+    };
+
+    elBtnStl.onclick = () => {
+      if (!ultimoStlBlob) return;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(ultimoStlBlob);
+      a.download = `modelo_3d_${Date.now()}.stl`;
+      a.click();
+    };
+  </script>
+</body>
+</html>
 
